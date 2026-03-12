@@ -104,13 +104,23 @@ function parsePdfText(text, fileName) {
 
     // Try to detect header row by looking for column keywords
     const headerKeywords = ['name', 'product', 'item', 'medicine', 'drug', 'qty', 'quantity',
-        'stock', 'balance', 'sku', 'code', 'company', 'pack', 'price', 'mrp', 'category'];
+        'stock', 'balance', 'sku', 'code', 'company', 'pack', 'price', 'mrp', 'category', 'description', 'particulars'];
 
     let headerIdx = -1;
-    for (let i = 0; i < Math.min(lines.length, 20); i++) {
+    for (let i = 0; i < Math.min(lines.length, 40); i++) {
         const lc = lines[i].toLowerCase();
         const hits = headerKeywords.filter(kw => lc.includes(kw)).length;
         if (hits >= 2) { headerIdx = i; break; }
+    }
+
+    // Fallback search for a line that isn't clearly metadata
+    if (headerIdx === -1) {
+        for (let i = 0; i < Math.min(lines.length, 10); i++) {
+            if (!/date|invoice|page|bill|statement|medisure/i.test(lines[i])) {
+                headerIdx = i;
+                break;
+            }
+        }
     }
     if (headerIdx === -1) headerIdx = 0;
 
@@ -121,21 +131,43 @@ function parsePdfText(text, fileName) {
     const rows = [];
     for (let i = headerIdx + 1; i < lines.length; i++) {
         const line = lines[i];
+
+        // Skip metadata and common junk
         if (/^page\s*\d+$/i.test(line)) continue;
         if (/^(total|subtotal|grand total)/i.test(line)) continue;
+        if (/s\.?no\.?|product\s*name|company|qty|price|mrp/i.test(line)) continue; // Skip header repeats
 
         const cells = splitLine(line);
-        if (cells.length < 2) continue; // skip single-cell lines (page headers)
+        if (cells.length < 2) continue;
 
         const get = (key) => {
-            if (colMap[key] === undefined) return '';
-            return (cells[colMap[key]] || '').trim();
+            const idx = colMap[key];
+            if (idx === undefined || idx >= cells.length) return '';
+            return (cells[idx] || '').trim();
         };
 
-        const name = get('name') || (cells[0] && !/^\d+$/.test(cells[0]) ? cells[0] : '');
-        if (!name) continue;
+        // Name Strategy: Try mapped index, then fallback to first non-number cell
+        let name = get('name');
+        if (!name || /^\d+$/.test(name) || /s\.?no\.?/i.test(name)) {
+            for (let c = 0; c < Math.min(cells.length, 3); c++) {
+                if (!/^\d+$/.test(cells[c]) && cells[c].length > 2 && !/s\.?no\.?/i.test(cells[c])) {
+                    name = cells[c];
+                    break;
+                }
+            }
+        }
 
-        const rawQty = get('qty').replace(/[^\d.]/g, '');
+        if (!name || name.length < 2) continue;
+        if (/s\.?no\.?|particulars|description/i.test(name)) continue;
+
+        // Qty Strategy: Try mapped index, then fallback to last numeric cell
+        let rawQty = get('qty').replace(/[^\d.]/g, '');
+        if (!rawQty) {
+            for (let c = cells.length - 1; c >= 0; c--) {
+                const val = (cells[c] || '').replace(/[^\d.]/g, '');
+                if (val && !isNaN(val)) { rawQty = val; break; }
+            }
+        }
         const qty = parseFloat(rawQty) || 0;
 
         const rawPrice = get('price').replace(/[^\d.]/g, '');
